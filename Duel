@@ -1,0 +1,1526 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local HttpService = game:GetService("HttpService")
+local TweenService = game:GetService("TweenService")
+local CollectionService = game:GetService("CollectionService")
+local StarterGui = game:GetService("StarterGui")
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local function getCharacter()
+	local char = player.Character
+	if not char then return nil end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildWhichIsA("Humanoid")
+	if not hrp or not hum then return nil end
+	return char, hrp, hum
+end
+local CONFIG_FILE = "RodHub_Config_" .. tostring(player.UserId) .. ".json"
+local function canSave() return (writefile and readfile and isfile) end
+local DEFAULT_JUMPPOWER = 50
+local OWNER_IDS = {[5369059487]=true, [8384162303]=true}
+local Config = {
+	SpeedBoost=false, BoostSpeed=50,
+	SpeedWhileSteal=false, SpeedWhileStealValue=30,
+	SpinBot=false, SpinSpeed=50,
+	JumpBoost=false, HopPower=DEFAULT_JUMPPOWER,
+	Optimizer=false, AntiRagdoll=false,
+	AutoGrab=false, GrabRadius=20,
+	GrabDuration=1.3,
+	InfiniteJump=false, FOVEnabled=false, FOVValue=70,
+	AutoBat=false, FloatEnabled=false, FloatHeight=8,
+	SlowFalling=false, SlowFallingFactor=20,
+	NoAnimation=false, Highlight=false,
+	ButtonsLocked=false,
+	RagdollTPSide="none",
+	PingOptimizer=false,
+	Keybinds={
+		SpeedBoost="V", SpeedWhileSteal="X", SpinBot="N", JumpBoost="G",
+		AutoGrab="T", InfiniteJump="P", AntiRagdoll="U",
+		AutoRight="L", AutoLeft="M", AutoBat="R", FloatEnabled="F", SlowFalling="Y",
+		NoAnimation="K"
+	}
+}
+local BTN_POSITIONS = {
+	LeftBtn  = {x=0.08, y=0.5},
+	RightBtn = {x=0.92, y=0.5},
+	BatBtn   = {x=0.92, y=0.35},
+	MenuBtn  = {x=0.92, y=0.06},
+	RagTPBtn = {x=0.08, y=0.35},
+}
+local T = {
+	Accent=Color3.fromRGB(255,220,50), MainBg=Color3.fromRGB(8,8,12),
+	CardBg=Color3.fromRGB(18,18,26), CardTrans=0.05,
+	Gradient={Color3.fromRGB(255,220,50), Color3.fromRGB(255,140,0)},
+	Text=Color3.fromRGB(240,240,255), CardText=Color3.fromRGB(255,220,50)
+}
+local function LoadConfig()
+	if not canSave() then return end
+	if isfile(CONFIG_FILE) then
+		local ok,d = pcall(function() return HttpService:JSONDecode(readfile(CONFIG_FILE)) end)
+		if ok and type(d)=="table" then
+			for k,v in pairs(d) do
+				if k=="Keybinds" and type(v)=="table" then
+					for k2,v2 in pairs(v) do Config.Keybinds[k2]=v2 end
+				else Config[k]=v end
+			end
+		end
+	end
+end
+local function SaveConfig()
+	if not canSave() then return end
+	local ok,e = pcall(function() return HttpService:JSONEncode(Config) end)
+	if ok then writefile(CONFIG_FILE,e) end
+end
+LoadConfig()
+local speedEnabled=Config.SpeedBoost
+local currentSpeed=Config.BoostSpeed
+local speedWhileStealEnabled=Config.SpeedWhileSteal
+local speedWhileStealValue=Config.SpeedWhileStealValue
+local spinEnabled=Config.SpinBot
+local spinSpeed=Config.SpinSpeed
+local antiRagdollEnabled=Config.AntiRagdoll
+local ragdollConnections={}
+local speedConnection,spinConn=nil,nil
+local jumpBoostEnabled=Config.JumpBoost
+local hopPowerValue=Config.HopPower or DEFAULT_JUMPPOWER
+local floatEnabled=Config.FloatEnabled or false
+local floatConn=nil
+local slowFallingEnabled=Config.SlowFalling or false
+local slowFallFactor=Config.SlowFallingFactor or 20
+local slowFallConn=nil
+local autoGrabEnabled=Config.AutoGrab or false
+local grabRadiusValue=Config.GrabRadius or 20
+local grabDuration=Config.GrabDuration or 1.3
+local isStealing=false
+local stealProgress=0
+local StealData={}
+local fovEnabled=Config.FOVEnabled or false
+local currentFOV=Config.FOVValue or 70
+local defaultFOV=70
+local camera=workspace.CurrentCamera
+local infJumpEnabled=Config.InfiniteJump
+local infJumpConn,infFallConn=nil,nil
+local jumpForce=50
+local clampFallSpeed=80
+local isAutoRightActive=false
+local isAutoLeftActive=false
+local autoBatEnabled=Config.AutoBat
+local batMoveSpeed=50
+local batEngageRange=20
+local lastBatEquip,lastBatUse=0,0
+local batConn=nil
+local waypoints={}
+local currentWaypoint=1
+local moving=false
+local autoPlayConn=nil
+local toggleUpdaters={}
+local keyBtnReferences={}
+local waitingForRebind=nil
+local jumpBoostConn=nil
+local noAnimEnabled=Config.NoAnimation or false
+local noAnimConn=nil
+local originalTransparency={}
+local xrayEnabled=false
+local highlightEnabled=Config.Highlight or false
+local highlightObjects={}
+local highlightConn=nil
+local pingOptimizerEnabled=Config.PingOptimizer or false
+local pingOptConn=nil
+local speedBillboards={}
+
+-- ── 3-Step TP Positions ──
+local RIGHT_STEP_1 = Vector3.new(-468, -6, 41)
+local RIGHT_STEP_2 = Vector3.new(-473, -6, 24)
+local RIGHT_STEP_3 = Vector3.new(-484, -4, 20)
+local LEFT_STEP_1  = Vector3.new(-469, -6, 78)
+local LEFT_STEP_2  = Vector3.new(-471, -6, 96)
+local LEFT_STEP_3  = Vector3.new(-484, -4, 99)
+
+local ragdollTPSide = "none"
+local ragdollTPConn = nil
+local justTeleported = false
+local TP_COOLDOWN = 0.2
+local medusaMode = false
+
+local function restoreMobileControls()
+	task.spawn(function()
+		task.wait(0.05)
+		pcall(function()
+			StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
+		end)
+		task.wait(0.05)
+		pcall(function()
+			StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, true)
+		end)
+		task.wait(0.05)
+		pcall(function()
+			local PlayerModule = require(player.PlayerScripts:WaitForChild("PlayerModule"))
+			PlayerModule:GetControls():Enable()
+		end)
+	end)
+end
+
+local function isRagdolled(char)
+	if not char then return false end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hum then return false end
+	local state = hum:GetState()
+	if state == Enum.HumanoidStateType.Physics
+		or state == Enum.HumanoidStateType.Ragdoll
+		or state == Enum.HumanoidStateType.FallingDown then
+		return true
+	end
+	for _, obj in ipairs(char:GetDescendants()) do
+		if obj:IsA("Motor6D") and obj.Enabled == false then
+			return true
+		end
+	end
+	return false
+end
+
+local function forceExitRagdoll(char)
+	if not char then return end
+	if justTeleported then return end
+	if ragdollTPSide == "none" then return end
+	justTeleported = true
+	local root = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not (root and hum) then
+		task.delay(TP_COOLDOWN, function() justTeleported = false end)
+		return
+	end
+	local isLeft = (ragdollTPSide == "left")
+	local step1 = isLeft and LEFT_STEP_1 or RIGHT_STEP_1
+	local step2 = isLeft and LEFT_STEP_2 or RIGHT_STEP_2
+	local step3 = isLeft and LEFT_STEP_3 or RIGHT_STEP_3
+	-- Step 1
+	root.CFrame = CFrame.new(step1 + Vector3.new(0, 3, 0))
+	root.Velocity = Vector3.new(0,0,0)
+	root.AssemblyLinearVelocity = Vector3.new(0,0,0)
+	root.AssemblyAngularVelocity = Vector3.new(0,0,0)
+	hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+	task.wait(0.04)
+	hum:ChangeState(Enum.HumanoidStateType.Running)
+	workspace.CurrentCamera.CameraSubject = hum
+	for _, obj in ipairs(char:GetDescendants()) do
+		if obj:IsA("Motor6D") and not obj.Enabled then
+			obj.Enabled = true
+		end
+	end
+	-- Restore mobile controls after step 1
+	restoreMobileControls()
+	-- Step 2
+	task.spawn(function()
+		task.wait(0.07)
+		if root and root.Parent then
+			root.CFrame = CFrame.new(step2 + Vector3.new(0, 2.5, 0))
+			root.Velocity = Vector3.new(0,0,0)
+			root.AssemblyLinearVelocity = Vector3.new(0,0,0)
+		end
+	end)
+	-- Step 3
+	if not medusaMode then
+		task.spawn(function()
+			task.wait(0.14)
+			if root and root.Parent then
+				root.CFrame = CFrame.new(step3 + Vector3.new(0, 2, 0))
+				root.Velocity = Vector3.new(0,0,0)
+				root.AssemblyLinearVelocity = Vector3.new(0,0,0)
+			end
+			-- Final restore after all steps done
+			restoreMobileControls()
+		end)
+	end
+	task.delay(TP_COOLDOWN, function()
+		justTeleported = false
+	end)
+end
+
+local function startRagdollTPWatcher()
+	if ragdollTPConn then ragdollTPConn:Disconnect() ragdollTPConn=nil end
+	if ragdollTPSide=="none" then return end
+	ragdollTPConn = RunService.Heartbeat:Connect(function()
+		if ragdollTPSide=="none" then return end
+		local char = player.Character
+		if char and isRagdolled(char) then
+			forceExitRagdoll(char)
+			task.delay(0.2, function()
+				if char and char.Parent and isRagdolled(char) then
+					forceExitRagdoll(char)
+				end
+			end)
+		end
+	end)
+end
+
+local function setRagdollTPSide(side)
+	ragdollTPSide=side
+	startRagdollTPWatcher()
+end
+startRagdollTPWatcher()
+player.CharacterAdded:Connect(function()
+	task.wait(0.5)
+	justTeleported = false
+	restoreMobileControls()
+	startRagdollTPWatcher()
+end)
+
+local function createSpeedBillboard(targetPlayer)
+	local char=targetPlayer.Character
+	if not char then return end
+	local hrp=char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+	if speedBillboards[targetPlayer.Name] then
+		pcall(function() speedBillboards[targetPlayer.Name]:Destroy() end)
+		speedBillboards[targetPlayer.Name]=nil
+	end
+	local isOwner=OWNER_IDS[targetPlayer.UserId]==true
+	local bb=Instance.new("BillboardGui")
+	bb.Name="RodHubSpeedBB"
+	bb.AlwaysOnTop=true
+	bb.Adornee=hrp
+	bb.Parent=hrp
+	bb.LightInfluence=0
+	if isOwner then
+		bb.Size=UDim2.fromOffset(200,52)
+		bb.StudsOffset=Vector3.new(0,4.5,0)
+	else
+		bb.Size=UDim2.fromOffset(160,24)
+		bb.StudsOffset=Vector3.new(0,3.2,0)
+	end
+	if isOwner then
+		local ownerLbl=Instance.new("TextLabel",bb)
+		ownerLbl.Size=UDim2.new(1,0,0,26)
+		ownerLbl.Position=UDim2.fromOffset(0,0)
+		ownerLbl.BackgroundTransparency=1
+		ownerLbl.Text="👑 RodHub Owner"
+		ownerLbl.Font=Enum.Font.GothamBlack
+		ownerLbl.TextSize=15
+		ownerLbl.TextColor3=Color3.fromRGB(255,220,50)
+		ownerLbl.TextXAlignment=Enum.TextXAlignment.Center
+		ownerLbl.ZIndex=3
+		local os1=Instance.new("UIStroke",ownerLbl)
+		os1.Color=Color3.fromRGB(255,220,50)
+		os1.Thickness=1.5
+		local grad=Instance.new("UIGradient",ownerLbl)
+		grad.Color=ColorSequence.new({
+			ColorSequenceKeypoint.new(0,Color3.fromRGB(255,220,50)),
+			ColorSequenceKeypoint.new(0.5,Color3.fromRGB(255,255,180)),
+			ColorSequenceKeypoint.new(1,Color3.fromRGB(255,140,0))
+		})
+		task.spawn(function()
+			while ownerLbl.Parent do
+				grad.Rotation=math.sin(tick()*1.5)*40
+				task.wait()
+			end
+		end)
+	end
+	local speedLbl=Instance.new("TextLabel",bb)
+	speedLbl.Size=UDim2.new(1,0,0,22)
+	speedLbl.Position=isOwner and UDim2.fromOffset(0,27) or UDim2.fromOffset(0,1)
+	speedLbl.BackgroundTransparency=1
+	speedLbl.Text="⚡ 0"
+	speedLbl.Font=Enum.Font.GothamBold
+	speedLbl.TextSize=13
+	speedLbl.TextColor3=Color3.fromRGB(255,255,255)
+	speedLbl.TextXAlignment=Enum.TextXAlignment.Center
+	speedLbl.ZIndex=3
+	local spStroke=Instance.new("UIStroke",speedLbl)
+	spStroke.Color=Color3.fromRGB(255,220,50)
+	spStroke.Thickness=1.5
+	speedBillboards[targetPlayer.Name]=bb
+	local starGui=Instance.new("BillboardGui")
+	starGui.Name="RodHubStarsBB"
+	starGui.AlwaysOnTop=true
+	starGui.Adornee=hrp
+	starGui.Parent=hrp
+	starGui.Size=UDim2.fromOffset(220,60)
+	starGui.StudsOffset=isOwner and Vector3.new(0,4.7,0) or Vector3.new(0,3.4,0)
+	starGui.LightInfluence=0
+	local starFrame=Instance.new("Frame",starGui)
+	starFrame.Size=UDim2.fromScale(1,1)
+	starFrame.BackgroundTransparency=1
+	starFrame.ClipsDescendants=false
+	local floatStars={}
+	math.randomseed(targetPlayer.UserId+7)
+	for i=1,14 do
+		local s=Instance.new("TextLabel",starFrame)
+		s.Size=UDim2.fromOffset(8,8)
+		s.BackgroundTransparency=1
+		s.Text="✦"
+		s.Font=Enum.Font.GothamBold
+		s.TextSize=math.random(7,11)
+		s.TextColor3=Color3.fromRGB(math.random(220,255),math.random(200,255),math.random(50,200))
+		s.Position=UDim2.fromScale(math.random(0,100)/100,math.random(0,100)/100)
+		s.ZIndex=2
+		s.BorderSizePixel=0
+		floatStars[i]={lbl=s,speed=math.random(8,22)/1000,baseY=math.random(0,100)/100,phase=math.random(0,628)/100}
+	end
+	RunService.RenderStepped:Connect(function(dt)
+		if not bb.Parent then return end
+		local t=tick()
+		for _,s in ipairs(floatStars) do
+			local cur=s.lbl.Position
+			local nx=cur.X.Scale-s.speed*dt*16
+			if nx<-0.05 then nx=1.05 end
+			local ny=s.baseY+math.sin(t*s.speed*5+s.phase)*0.04
+			s.lbl.Position=UDim2.fromScale(nx,math.clamp(ny,0,1))
+			s.lbl.TextTransparency=math.abs(math.sin(t*s.speed*6+s.phase))*0.6
+		end
+		local c2=targetPlayer.Character
+		if c2 then
+			local h2=c2:FindFirstChild("HumanoidRootPart")
+			if h2 then
+				local vel=h2.AssemblyLinearVelocity
+				local spd=math.floor(Vector3.new(vel.X,0,vel.Z).Magnitude)
+				speedLbl.Text="⚡ "..spd
+				if spd>40 then
+					speedLbl.TextColor3=Color3.fromRGB(100,255,100)
+					spStroke.Color=Color3.fromRGB(0,200,0)
+				elseif spd>10 then
+					speedLbl.TextColor3=Color3.fromRGB(255,220,50)
+					spStroke.Color=Color3.fromRGB(255,140,0)
+				else
+					speedLbl.TextColor3=Color3.fromRGB(255,255,255)
+					spStroke.Color=Color3.fromRGB(255,220,50)
+				end
+			end
+		end
+	end)
+end
+local function initSpeedBillboards()
+	for _,plr in ipairs(Players:GetPlayers()) do
+		if plr.Character then createSpeedBillboard(plr) end
+		plr.CharacterAdded:Connect(function()
+			task.wait(0.5)
+			createSpeedBillboard(plr)
+		end)
+	end
+	Players.PlayerAdded:Connect(function(plr)
+		plr.CharacterAdded:Connect(function()
+			task.wait(0.5)
+			createSpeedBillboard(plr)
+		end)
+	end)
+	Players.PlayerRemoving:Connect(function(plr)
+		if speedBillboards[plr.Name] then
+			pcall(function() speedBillboards[plr.Name]:Destroy() end)
+			speedBillboards[plr.Name]=nil
+		end
+	end)
+end
+local function setPingOptimizer(state)
+	pingOptimizerEnabled=state Config.PingOptimizer=state
+	if pingOptConn then pingOptConn:Disconnect() pingOptConn=nil end
+	if not state then return end
+	pcall(function()
+		local hrp=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+		if hrp then hrp:SetNetworkOwner(player) end
+	end)
+	pcall(function()
+		for _,obj in ipairs(workspace:GetDescendants()) do
+			pcall(function()
+				if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+					obj.Enabled=false
+				end
+			end)
+		end
+	end)
+	pcall(function()
+		settings().Rendering.QualityLevel=Enum.QualityLevel.Level01
+		Lighting.GlobalShadows=false
+		Lighting.FogEnd=9e9
+	end)
+	pcall(function()
+		for _,obj in ipairs(workspace:GetDescendants()) do
+			pcall(function()
+				if obj:IsA("BasePart") and obj.Anchored then
+					obj.CastShadow=false
+				end
+			end)
+		end
+	end)
+	pcall(function() collectgarbage("collect") end)
+end
+local function setHighlight(state)
+	highlightEnabled=state Config.Highlight=state
+	for _,h in pairs(highlightObjects) do pcall(function() h:Destroy() end) end
+	highlightObjects={}
+	if highlightConn then highlightConn:Disconnect() highlightConn=nil end
+	if not state then return end
+	local function applyHL(plr)
+		if plr==player then return end
+		local char=plr.Character if not char then return end
+		if highlightObjects[plr.Name] then highlightObjects[plr.Name]:Destroy() end
+		local hl=Instance.new("Highlight",char)
+		hl.FillColor=Color3.fromRGB(255,220,50)
+		hl.OutlineColor=Color3.fromRGB(255,255,255)
+		hl.FillTransparency=0.3 hl.OutlineTransparency=0
+		hl.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop
+		highlightObjects[plr.Name]=hl
+		plr.CharacterAdded:Connect(function(newChar)
+			task.wait(0.5)
+			if highlightEnabled then
+				if highlightObjects[plr.Name] then highlightObjects[plr.Name]:Destroy() end
+				local hl2=Instance.new("Highlight",newChar)
+				hl2.FillColor=Color3.fromRGB(255,220,50)
+				hl2.OutlineColor=Color3.fromRGB(255,255,255)
+				hl2.FillTransparency=0.3 hl2.OutlineTransparency=0
+				hl2.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop
+				highlightObjects[plr.Name]=hl2
+			end
+		end)
+	end
+	for _,plr in ipairs(Players:GetPlayers()) do applyHL(plr) end
+	highlightConn=Players.PlayerAdded:Connect(function(plr)
+		task.wait(1) if highlightEnabled then applyHL(plr) end
+	end)
+end
+local function setFOV(state)
+	fovEnabled=state Config.FOVEnabled=state
+	camera.FieldOfView=state and currentFOV or defaultFOV
+end
+local function nearestPlayer()
+	local _,hrp=getCharacter() if not hrp then return end
+	local closest,minDist=nil,math.huge
+	for _,plr in ipairs(Players:GetPlayers()) do
+		if plr~=player and plr.Character then
+			local tH=plr.Character:FindFirstChild("HumanoidRootPart")
+			local tHm=plr.Character:FindFirstChildWhichIsA("Humanoid")
+			if tH and tHm and tHm.Health>0 then
+				local d=(tH.Position-hrp.Position).Magnitude
+				if d<minDist then minDist=d closest=tH end
+			end
+		end
+	end
+	return closest,minDist
+end
+local function equipBat()
+	local _,_,hum=getCharacter() if not hum then return end
+	local bat=player.Backpack:FindFirstChild("Bat") or (character and character:FindFirstChild("Bat"))
+	if bat then hum:EquipTool(bat) return bat end
+end
+local function setAutoBat(state)
+	autoBatEnabled=state Config.AutoBat=state
+	if batConn then batConn:Disconnect() batConn=nil end
+	if not state then return end
+	batConn=RunService.Heartbeat:Connect(function()
+		local _,hrp,hum=getCharacter()
+		if not hrp or not hum then return end
+		local target,dist=nearestPlayer() if not target then return end
+		local dir=(target.Position-hrp.Position).Unit
+		local vY=hrp.AssemblyLinearVelocity.Y
+		hrp.AssemblyLinearVelocity=Vector3.new(dir.X*batMoveSpeed,vY,dir.Z*batMoveSpeed)
+		if dist<=batEngageRange then
+			if tick()-lastBatEquip>=0.3 then equipBat() lastBatEquip=tick() end
+			if tick()-lastBatUse>=0.3 then
+				local bat=character and character:FindFirstChild("Bat")
+				if bat then bat:Activate() end lastBatUse=tick()
+			end
+		end
+	end)
+end
+local function setOptimizer(state)
+	Config.Optimizer=state
+	if state then
+		if getgenv and getgenv().OPTIMIZER_ACTIVE then return end
+		if getgenv then getgenv().OPTIMIZER_ACTIVE=true end
+		pcall(function()
+			settings().Rendering.QualityLevel=Enum.QualityLevel.Level01
+			Lighting.GlobalShadows=false Lighting.Brightness=3 Lighting.FogEnd=9e9
+		end)
+		pcall(function()
+			for _,obj in ipairs(workspace:GetDescendants()) do
+				pcall(function()
+					if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then obj:Destroy()
+					elseif obj:IsA("BasePart") then obj.CastShadow=false obj.Material=Enum.Material.Plastic end
+				end)
+			end
+		end)
+		xrayEnabled=true
+		pcall(function()
+			for _,obj in ipairs(workspace:GetDescendants()) do
+				if obj:IsA("BasePart") and obj.Anchored and
+					(obj.Name:lower():find("base") or (obj.Parent and obj.Parent.Name:lower():find("base"))) then
+					originalTransparency[obj]=obj.LocalTransparencyModifier
+					obj.LocalTransparencyModifier=0.85
+				end
+			end
+		end)
+	else
+		if getgenv then getgenv().OPTIMIZER_ACTIVE=false end
+		if xrayEnabled then
+			for part,val in pairs(originalTransparency) do
+				if part then part.LocalTransparencyModifier=val end
+			end
+			originalTransparency={} xrayEnabled=false
+		end
+	end
+end
+local function setAntiRagdoll(state)
+	antiRagdollEnabled=state Config.AntiRagdoll=state
+	for _,c in ipairs(ragdollConnections) do pcall(function() c:Disconnect() end) end
+	ragdollConnections={}
+	if not state then return end
+	local char=player.Character if not char then return end
+	local function fixChar(c)
+		local hum=c:FindFirstChildWhichIsA("Humanoid")
+		if hum then
+			hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll,false)
+			hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown,false)
+		end
+		for _,v in ipairs(c:GetDescendants()) do
+			if v:IsA("Motor6D") then pcall(function() v.Enabled=true end) end
+		end
+	end
+	fixChar(char)
+	local conn1=RunService.Heartbeat:Connect(function()
+		local c,hrp,hum=getCharacter()
+		if not hum or not hrp then return end
+		local st=hum:GetState()
+		if st==Enum.HumanoidStateType.Physics or st==Enum.HumanoidStateType.Ragdoll or st==Enum.HumanoidStateType.FallingDown then
+			hum:ChangeState(Enum.HumanoidStateType.Running)
+			workspace.CurrentCamera.CameraSubject=hum
+			hrp.AssemblyLinearVelocity=Vector3.new(0,0,0)
+			hrp.AssemblyAngularVelocity=Vector3.new(0,0,0)
+		end
+		hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll,false)
+		hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown,false)
+		for _,v in ipairs(c:GetDescendants()) do
+			if v:IsA("Motor6D") and not v.Enabled then pcall(function() v.Enabled=true end) end
+		end
+	end)
+	local conn2=char.DescendantAdded:Connect(function(v)
+		if v:IsA("Motor6D") then task.defer(function() pcall(function() v.Enabled=true end) end) end
+		if v:IsA("BodyPosition") or v:IsA("BodyGyro") or v:IsA("BodyVelocity") or v:IsA("BodyAngularVelocity") then
+			task.defer(function() pcall(function() v:Destroy() end) end)
+		end
+	end)
+	local conn3=player.CharacterAdded:Connect(function()
+		for _,c in ipairs(ragdollConnections) do pcall(function() c:Disconnect() end) end
+		ragdollConnections={} task.wait(0.1)
+		if antiRagdollEnabled then setAntiRagdoll(true) end
+	end)
+	table.insert(ragdollConnections,conn1)
+	table.insert(ragdollConnections,conn2)
+	table.insert(ragdollConnections,conn3)
+end
+local function updateSpeed()
+	local _,hrp,hum=getCharacter()
+	if not hrp or not hum or hum.Health<=0 then return end
+	if not(speedEnabled or speedWhileStealEnabled) then return end
+	local spd=speedWhileStealEnabled and speedWhileStealValue or currentSpeed
+	if hum.MoveDirection.Magnitude>0 then
+		hrp.AssemblyLinearVelocity=Vector3.new(hum.MoveDirection.X*spd,hrp.AssemblyLinearVelocity.Y,hum.MoveDirection.Z*spd)
+	end
+end
+local function manageSpeedConn()
+	if speedConnection then speedConnection:Disconnect() speedConnection=nil end
+	if speedEnabled or speedWhileStealEnabled then speedConnection=RunService.RenderStepped:Connect(updateSpeed) end
+end
+local function setSpeed(s) speedEnabled=s Config.SpeedBoost=s manageSpeedConn() end
+local function setSpeedWhileSteal(s) speedWhileStealEnabled=s Config.SpeedWhileSteal=s manageSpeedConn() end
+local function setSpin(state)
+	spinEnabled=state Config.SpinBot=state
+	if spinConn then spinConn:Disconnect() spinConn=nil end
+	if not state then return end
+	spinConn=RunService.Heartbeat:Connect(function()
+		local _,hrp=getCharacter()
+		if hrp then hrp.AssemblyAngularVelocity=Vector3.new(0,spinSpeed,0) end
+	end)
+end
+local function setJumpBoost(state)
+	jumpBoostEnabled=state Config.JumpBoost=state
+	if jumpBoostConn then jumpBoostConn:Disconnect() jumpBoostConn=nil end
+	if not state then
+		local _,_,hum=getCharacter() if hum then hum.JumpPower=DEFAULT_JUMPPOWER end return
+	end
+	jumpBoostConn=RunService.Heartbeat:Connect(function()
+		local _,_,hum=getCharacter()
+		if hum and hum.JumpPower~=hopPowerValue then hum.JumpPower=hopPowerValue end
+	end)
+end
+local function setFloat(state)
+	floatEnabled=state Config.FloatEnabled=state
+	if floatConn then floatConn:Disconnect() floatConn=nil end
+	if not state then return end
+	floatConn=RunService.Heartbeat:Connect(function()
+		local _,hrp=getCharacter() if not hrp then return end
+		local ray=workspace:Raycast(hrp.Position,Vector3.new(0,-50,0),RaycastParams.new())
+		if ray then
+			local diff=(ray.Position.Y+Config.FloatHeight)-hrp.Position.Y
+			hrp.AssemblyLinearVelocity=Vector3.new(hrp.AssemblyLinearVelocity.X,diff*15,hrp.AssemblyLinearVelocity.Z)
+		end
+	end)
+end
+local function setSlowFalling(state)
+	slowFallingEnabled=state Config.SlowFalling=state
+	if slowFallConn then slowFallConn:Disconnect() slowFallConn=nil end
+	if not state then return end
+	slowFallConn=RunService.Heartbeat:Connect(function()
+		local _,hrp=getCharacter()
+		if hrp and hrp.AssemblyLinearVelocity.Y<-slowFallFactor then
+			hrp.AssemblyLinearVelocity=Vector3.new(hrp.AssemblyLinearVelocity.X,-slowFallFactor,hrp.AssemblyLinearVelocity.Z)
+		end
+	end)
+end
+local function setInfJump(state)
+	infJumpEnabled=state Config.InfiniteJump=state
+	if infJumpConn then infJumpConn:Disconnect() infJumpConn=nil end
+	if infFallConn then infFallConn:Disconnect() infFallConn=nil end
+	if not state then return end
+	infFallConn=RunService.Heartbeat:Connect(function()
+		local _,hrp=getCharacter()
+		if hrp and hrp.AssemblyLinearVelocity.Y<-clampFallSpeed then
+			hrp.AssemblyLinearVelocity=Vector3.new(hrp.AssemblyLinearVelocity.X,-clampFallSpeed,hrp.AssemblyLinearVelocity.Z)
+		end
+	end)
+	infJumpConn=UIS.JumpRequest:Connect(function()
+		local _,hrp=getCharacter()
+		if hrp then hrp.AssemblyLinearVelocity=Vector3.new(hrp.AssemblyLinearVelocity.X,jumpForce,hrp.AssemblyLinearVelocity.Z) end
+	end)
+end
+local function setNoAnimation(state)
+	noAnimEnabled=state Config.NoAnimation=state
+	if noAnimConn then noAnimConn:Disconnect() noAnimConn=nil end
+	local char=player.Character if not char then return end
+	local animScript=char:FindFirstChild("Animate")
+	if not state then
+		if animScript then animScript.Disabled=false end
+		local hum=char:FindFirstChildWhichIsA("Humanoid")
+		if hum then
+			local animator=hum:FindFirstChildWhichIsA("Animator")
+			if animator then for _,track in ipairs(animator:GetPlayingAnimationTracks()) do pcall(function() track:AdjustSpeed(1) end) end end
+		end
+		return
+	end
+	if animScript then animScript.Disabled=true end
+	local hum=char:FindFirstChildWhichIsA("Humanoid")
+	if hum then
+		local animator=hum:FindFirstChildWhichIsA("Animator")
+		if animator then for _,track in ipairs(animator:GetPlayingAnimationTracks()) do pcall(function() track:Stop() end) end end
+	end
+	noAnimConn=RunService.Heartbeat:Connect(function()
+		local c=player.Character if not c then return end
+		local animS=c:FindFirstChild("Animate")
+		if animS and not animS.Disabled then animS.Disabled=true end
+		local h=c:FindFirstChildWhichIsA("Humanoid") if not h then return end
+		local ani=h:FindFirstChildWhichIsA("Animator") if not ani then return end
+		for _,track in ipairs(ani:GetPlayingAnimationTracks()) do pcall(function() track:Stop() end) end
+	end)
+end
+local function isMyPlot(plotNode)
+	local sign=plotNode:FindFirstChild("PlotSign")
+	if sign then
+		local yb=sign:FindFirstChild("YourBase")
+		if yb and yb:IsA("BillboardGui") then return yb.Enabled==true end
+	end
+	return false
+end
+local function findNearestStealPrompt()
+	local _,hrp=getCharacter() if not hrp then return nil end
+	local plots=workspace:FindFirstChild("Plots") if not plots then return nil end
+	local bestPrompt,bestDist,bestName=nil,math.huge,nil
+	for _,plot in ipairs(plots:GetChildren()) do
+		if isMyPlot(plot) then continue end
+		local podiums=plot:FindFirstChild("AnimalPodiums") if not podiums then continue end
+		for _,pod in ipairs(podiums:GetChildren()) do
+			pcall(function()
+				local base=pod:FindFirstChild("Base")
+				local spawn=base and base:FindFirstChild("Spawn")
+				if spawn then
+					local dist=(spawn.Position-hrp.Position).Magnitude
+					if dist<bestDist and dist<=grabRadiusValue then
+						local att=spawn:FindFirstChild("PromptAttachment")
+						if att then
+							for _,ch in ipairs(att:GetChildren()) do
+								if ch:IsA("ProximityPrompt") and ch.Enabled then
+									bestPrompt=ch bestDist=dist bestName=pod.Name break
+								end
+							end
+						end
+					end
+				end
+			end)
+		end
+	end
+	return bestPrompt,bestDist,bestName
+end
+
+-- Progress bar reference (set after UI builds)
+local stealBarFill = nil
+local stealBarLabel = nil
+
+local function executeSteal(prompt)
+	if isStealing then return end
+	if not StealData[prompt] then
+		StealData[prompt]={hold={},trigger={},ready=true}
+		pcall(function()
+			if getconnections then
+				for _,c in ipairs(getconnections(prompt.PromptButtonHoldBegan)) do
+					if c.Function then table.insert(StealData[prompt].hold,c.Function) end
+				end
+				for _,c in ipairs(getconnections(prompt.Triggered)) do
+					if c.Function then table.insert(StealData[prompt].trigger,c.Function) end
+				end
+			end
+		end)
+	end
+	local data=StealData[prompt]
+	if not data.ready then return end
+	data.ready=false isStealing=true stealProgress=0
+	task.spawn(function()
+		for _,f in ipairs(data.hold) do task.spawn(f) end
+		local elapsed=0
+		local step=0.05
+		while elapsed < grabDuration do
+			task.wait(step)
+			elapsed=elapsed+step
+			stealProgress=math.clamp(elapsed/grabDuration,0,1)
+			if stealBarFill then
+				stealBarFill.Size=UDim2.new(stealProgress,0,1,0)
+			end
+			if stealBarLabel then
+				stealBarLabel.Text="🐾 Stealing... "..math.floor(stealProgress*100).."%"
+			end
+		end
+		stealProgress=1
+		if stealBarFill then stealBarFill.Size=UDim2.new(1,0,1,0) end
+		for _,f in ipairs(data.trigger) do task.spawn(f) end
+		pcall(function() fireproximityprompt(prompt) end)
+		task.wait(0.18)
+		stealProgress=0
+		if stealBarFill then stealBarFill.Size=UDim2.new(0,0,1,0) end
+		if stealBarLabel then stealBarLabel.Text="🐾 Auto Steal" end
+		data.ready=true isStealing=false
+	end)
+end
+local autoGrabConn=nil
+local function setAutoGrab(state)
+	autoGrabEnabled=state Config.AutoGrab=state
+	if autoGrabConn then autoGrabConn:Disconnect() autoGrabConn=nil end
+	isStealing=false StealData={}
+	if not state then
+		stealProgress=0
+		if stealBarFill then stealBarFill.Size=UDim2.new(0,0,1,0) end
+		if stealBarLabel then stealBarLabel.Text="🐾 Auto Steal" end
+		return
+	end
+	autoGrabConn=RunService.Heartbeat:Connect(function()
+		if not autoGrabEnabled or isStealing then return end
+		local prompt=findNearestStealPrompt()
+		if prompt then executeSteal(prompt) end
+	end)
+end
+local function stopMoving()
+	if autoPlayConn then autoPlayConn:Disconnect() autoPlayConn=nil end
+	moving=false
+end
+local function makeAutoPlayLoop(wps)
+	moving=true currentWaypoint=1
+	local lastPos=nil
+	local stuckTimer=0
+	if autoPlayConn then autoPlayConn:Disconnect() end
+	autoPlayConn=RunService.Stepped:Connect(function(_,dt)
+		if not moving then return end
+		local _,hrp=getCharacter()
+		if not hrp or #wps==0 then return end
+		local wp=wps[currentWaypoint]
+		local hpos=hrp.Position
+		local xzd=(Vector2.new(wp.position.X,wp.position.Z)-Vector2.new(hpos.X,hpos.Z)).Magnitude
+		if xzd<4 then
+			currentWaypoint=(currentWaypoint%#wps)+1
+			lastPos=nil stuckTimer=0
+		else
+			local dir=(wp.position-hpos).Unit
+			hrp.AssemblyLinearVelocity=Vector3.new(dir.X*wp.speed,hrp.AssemblyLinearVelocity.Y,dir.Z*wp.speed)
+			if lastPos then
+				local moved=(Vector2.new(hpos.X,hpos.Z)-Vector2.new(lastPos.X,lastPos.Z)).Magnitude
+				if moved<0.25 then
+					stuckTimer=stuckTimer+dt
+					if stuckTimer>0.35 then
+						hrp.AssemblyLinearVelocity=Vector3.new(
+							(dir.X+(-dir.Z)*0.8)*wp.speed,
+							18,
+							(dir.Z+(dir.X)*0.8)*wp.speed
+						)
+						stuckTimer=0
+					end
+				else
+					stuckTimer=0
+				end
+			end
+			lastPos=hpos
+		end
+	end)
+end
+local function toggleAutoPlay(mode,state)
+	if mode=="right" then
+		isAutoRightActive=state
+		if state then
+			isAutoLeftActive=false
+			pcall(function() if toggleUpdaters["AutoLeft"] then toggleUpdaters["AutoLeft"](false) end end)
+			makeAutoPlayLoop({
+				{position=Vector3.new(-476.16,-6.52,25.62), speed=60.5},
+				{position=Vector3.new(-484,-5,24),           speed=60.5},
+				{position=Vector3.new(-488,-5,24),           speed=61},
+				{position=Vector3.new(-493,-5,25),           speed=61},
+				{position=Vector3.new(-471.88,-7.06,28.19),  speed=30},
+				{position=Vector3.new(-475,-7,118),          speed=30},
+			})
+		else stopMoving() end
+	elseif mode=="left" then
+		isAutoLeftActive=state
+		if state then
+			isAutoRightActive=false
+			pcall(function() if toggleUpdaters["AutoRight"] then toggleUpdaters["AutoRight"](false) end end)
+			makeAutoPlayLoop({
+				{position=Vector3.new(-476.48,-6.28,92.73), speed=60.5},
+				{position=Vector3.new(-483,-5,95),           speed=60.5},
+				{position=Vector3.new(-487,-5,95),           speed=61},
+				{position=Vector3.new(-492,-5,95),           speed=61},
+				{position=Vector3.new(-473.06,-7.06,95.06),  speed=30},
+				{position=Vector3.new(-474,-7,-1),           speed=30},
+			})
+		else stopMoving() end
+	end
+end
+function toggleFeatureById(id)
+	if id=="SpeedBoost" then setSpeed(not speedEnabled)
+	elseif id=="SpeedWhileSteal" then setSpeedWhileSteal(not speedWhileStealEnabled)
+	elseif id=="SpinBot" then setSpin(not spinEnabled)
+	elseif id=="JumpBoost" then setJumpBoost(not jumpBoostEnabled)
+	elseif id=="AutoGrab" then setAutoGrab(not autoGrabEnabled)
+	elseif id=="InfiniteJump" then setInfJump(not infJumpEnabled)
+	elseif id=="AntiRagdoll" then setAntiRagdoll(not antiRagdollEnabled)
+	elseif id=="AutoRight" then toggleAutoPlay("right",not isAutoRightActive)
+	elseif id=="AutoLeft" then toggleAutoPlay("left",not isAutoLeftActive)
+	elseif id=="AutoBat" then setAutoBat(not autoBatEnabled)
+	elseif id=="FloatEnabled" then setFloat(not floatEnabled)
+	elseif id=="SlowFalling" then setSlowFalling(not slowFallingEnabled)
+	elseif id=="NoAnimation" then setNoAnimation(not noAnimEnabled)
+	elseif id=="Highlight" then setHighlight(not highlightEnabled)
+	elseif id=="PingOptimizer" then setPingOptimizer(not pingOptimizerEnabled)
+	end
+end
+function isTypingInTextBox() return UIS:GetFocusedTextBox()~=nil end
+local function showGalaxyBanner(onDone)
+	local bannerGui=Instance.new("ScreenGui",player.PlayerGui)
+	bannerGui.Name="RodHubBanner" bannerGui.IgnoreGuiInset=true bannerGui.ResetOnSpawn=false
+	local box=Instance.new("Frame",bannerGui)
+	box.Size=UDim2.fromOffset(340,80) box.AnchorPoint=Vector2.new(0.5,0.5)
+	box.Position=UDim2.fromScale(1.6,0.5) box.BackgroundColor3=Color3.fromRGB(6,6,10)
+	box.BorderSizePixel=0 box.ClipsDescendants=true
+	Instance.new("UICorner",box).CornerRadius=UDim.new(0,22)
+	local outerStroke=Instance.new("UIStroke",box)
+	outerStroke.Color=Color3.fromRGB(255,220,50) outerStroke.Thickness=4
+	local starLayer=Instance.new("Frame",box)
+	starLayer.Size=UDim2.fromScale(1,1) starLayer.BackgroundTransparency=1
+	starLayer.ZIndex=1 starLayer.ClipsDescendants=true
+	local stars={} math.randomseed(tick())
+	for i=1,55 do
+		local star=Instance.new("Frame",starLayer)
+		local sz=math.random(1,4) star.Size=UDim2.fromOffset(sz,sz)
+		local r=math.random(200,255) local g=math.random(200,255) local b=math.random(180,255)
+		star.BackgroundColor3=Color3.fromRGB(r,g,b)
+		star.BackgroundTransparency=math.random(0,30)/100 star.BorderSizePixel=0
+		star.Position=UDim2.fromScale(math.random(0,100)/100,math.random(0,100)/100)
+		Instance.new("UICorner",star).CornerRadius=UDim.new(1,0)
+		stars[i]={frame=star,speed=math.random(12,40)/1000,baseY=math.random(0,100)/100,twinkleOffset=math.random(0,628)/100}
+	end
+	local titleLbl=Instance.new("TextLabel",box)
+	titleLbl.Size=UDim2.fromScale(1,0.58) titleLbl.Position=UDim2.fromScale(0,0.04)
+	titleLbl.BackgroundTransparency=1 titleLbl.Text="⭐  Rod Hub  ⭐"
+	titleLbl.Font=Enum.Font.GothamBlack titleLbl.TextSize=24
+	titleLbl.TextColor3=Color3.fromRGB(255,220,50) titleLbl.ZIndex=5
+	Instance.new("UIStroke",titleLbl).Thickness=2
+	local sub=Instance.new("TextLabel",box)
+	sub.Size=UDim2.fromScale(1,0.36) sub.Position=UDim2.fromScale(0,0.60)
+	sub.BackgroundTransparency=1 sub.Text="✨  Duels Edition  ✨"
+	sub.Font=Enum.Font.Gotham sub.TextSize=12
+	sub.TextColor3=Color3.fromRGB(220,220,255) sub.ZIndex=5
+	Instance.new("UIStroke",sub).Thickness=1.5
+	local starConn
+	starConn=RunService.RenderStepped:Connect(function(dt)
+		local t=tick()
+		for _,s in ipairs(stars) do
+			local cur=s.frame.Position
+			local newX=cur.X.Scale-s.speed*dt*28
+			if newX<-0.06 then newX=1.06 end
+			local newY=s.baseY+math.sin(t*s.speed*4+s.twinkleOffset)*0.035
+			s.frame.Position=UDim2.fromScale(newX,newY)
+			s.frame.BackgroundTransparency=0.05+math.abs(math.sin(t*s.speed*7+s.twinkleOffset))*0.6
+		end
+		local pulse=math.abs(math.sin(t*2))
+		outerStroke.Color=Color3.fromRGB(255,math.floor(180+pulse*40),math.floor(pulse*30))
+		outerStroke.Thickness=3+pulse*2
+	end)
+	task.spawn(function()
+		TweenService:Create(box,TweenInfo.new(0.55,Enum.EasingStyle.Back,Enum.EasingDirection.Out),{Position=UDim2.fromScale(0.5,0.5)}):Play()
+		task.wait(2.8)
+		TweenService:Create(box,TweenInfo.new(0.45,Enum.EasingStyle.Back,Enum.EasingDirection.In),{Position=UDim2.fromScale(-0.6,0.5)}):Play()
+		task.wait(0.55) starConn:Disconnect() bannerGui:Destroy()
+		if onDone then onDone() end
+	end)
+end
+local function makeGalaxyBtn(parent,w,h)
+	local fb=Instance.new("Frame",parent)
+	fb.Size=UDim2.fromOffset(w,h) fb.BackgroundColor3=Color3.fromRGB(5,5,12)
+	fb.BorderSizePixel=0 fb.ClipsDescendants=true
+	Instance.new("UICorner",fb).CornerRadius=UDim.new(0,14)
+	local stroke=Instance.new("UIStroke",fb)
+	stroke.Color=Color3.fromRGB(255,220,50) stroke.Thickness=3
+	local starLayer=Instance.new("Frame",fb)
+	starLayer.Size=UDim2.fromScale(1,1) starLayer.BackgroundTransparency=1
+	starLayer.ZIndex=1 starLayer.ClipsDescendants=true
+	local gStars={}
+	for i=1,28 do
+		local s=Instance.new("Frame",starLayer)
+		local sz=math.random(1,3) s.Size=UDim2.fromOffset(sz,sz)
+		local r=math.random(200,255) local g2=math.random(200,255) local b=math.random(180,255)
+		s.BackgroundColor3=Color3.fromRGB(r,g2,b)
+		s.BackgroundTransparency=math.random(10,40)/100 s.BorderSizePixel=0
+		s.Position=UDim2.fromScale(math.random(0,100)/100,math.random(0,100)/100)
+		Instance.new("UICorner",s).CornerRadius=UDim.new(1,0)
+		gStars[i]={frame=s,speed=math.random(8,30)/1000,baseY=math.random(0,100)/100,phase=math.random(0,628)/100}
+	end
+	local clickBtn=Instance.new("TextButton",fb)
+	clickBtn.Size=UDim2.fromScale(1,1) clickBtn.BackgroundTransparency=1
+	clickBtn.Text="" clickBtn.ZIndex=3 clickBtn.AutoButtonColor=false
+	local label=Instance.new("TextLabel",fb)
+	label.Size=UDim2.fromScale(1,1) label.BackgroundTransparency=1
+	label.Font=Enum.Font.GothamBold label.TextSize=13
+	label.TextColor3=Color3.fromRGB(255,220,50) label.ZIndex=4 label.Text=""
+	Instance.new("UIStroke",label).Thickness=2
+	local statusDot=Instance.new("Frame",fb)
+	statusDot.Size=UDim2.fromOffset(8,8) statusDot.Position=UDim2.new(1,-2,0,2)
+	statusDot.AnchorPoint=Vector2.new(1,0) statusDot.BackgroundColor3=Color3.fromRGB(70,70,70)
+	statusDot.BorderSizePixel=0 statusDot.ZIndex=5
+	Instance.new("UICorner",statusDot).CornerRadius=UDim.new(1,0)
+	RunService.RenderStepped:Connect(function(dt)
+		if not fb.Parent then return end
+		local t=tick()
+		for _,s in ipairs(gStars) do
+			local cur=s.frame.Position
+			local nx=cur.X.Scale-s.speed*dt*20
+			if nx<-0.02 then nx=1.02 end
+			local ny=s.baseY+math.sin(t*s.speed*5+s.phase)*0.03
+			s.frame.Position=UDim2.fromScale(nx,math.clamp(ny,0,1))
+			s.frame.BackgroundTransparency=0.1+math.abs(math.sin(t*s.speed*6+s.phase))*0.7
+		end
+		local pulse=math.abs(math.sin(t*1.8))
+		stroke.Color=Color3.fromRGB(255,math.floor(200+pulse*55),math.floor(pulse*30))
+		stroke.Thickness=2.5+pulse*1.5
+	end)
+	return fb,clickBtn,label,statusDot,stroke
+end
+local function buildUI()
+	local gui=Instance.new("ScreenGui",player.PlayerGui)
+	gui.Name="RodHubUI" gui.IgnoreGuiInset=true
+	local main=Instance.new("Frame",gui)
+	main.Size=UDim2.fromOffset(345,385) main.Position=UDim2.fromScale(0.5,0.5)
+	main.AnchorPoint=Vector2.new(0.5,0.5) main.BackgroundColor3=Color3.fromRGB(8,8,12)
+	main.BorderSizePixel=0 main.ClipsDescendants=true
+	Instance.new("UICorner",main).CornerRadius=UDim.new(0,18)
+	local mainStroke=Instance.new("UIStroke",main)
+	mainStroke.Color=Color3.fromRGB(255,220,50) mainStroke.Thickness=3
+	local galaxyBg=Instance.new("Frame",main)
+	galaxyBg.Size=UDim2.fromScale(1,1) galaxyBg.BackgroundTransparency=1
+	galaxyBg.ZIndex=0 galaxyBg.ClipsDescendants=true
+	local galaxyStars={} math.randomseed(tick()+12345)
+	for i=1,90 do
+		local s=Instance.new("Frame",galaxyBg)
+		local sz=math.random(1,4) s.Size=UDim2.fromOffset(sz,sz)
+		local r=math.random(180,255) local g2=math.random(180,255) local b=math.random(160,255)
+		s.BackgroundColor3=Color3.fromRGB(r,g2,b)
+		s.BackgroundTransparency=math.random(10,50)/100 s.BorderSizePixel=0
+		s.Position=UDim2.fromScale(math.random(0,100)/100,math.random(0,100)/100)
+		Instance.new("UICorner",s).CornerRadius=UDim.new(1,0)
+		galaxyStars[i]={frame=s,speed=math.random(8,28)/1000,baseY=math.random(0,100)/100,phase=math.random(0,628)/100}
+	end
+	RunService.RenderStepped:Connect(function(dt)
+		if not main.Parent then return end
+		local t=tick()
+		for _,s in ipairs(galaxyStars) do
+			local cur=s.frame.Position
+			local nx=cur.X.Scale-s.speed*dt*22
+			if nx<-0.02 then nx=1.02 end
+			local ny=s.baseY+math.sin(t*s.speed*5+s.phase)*0.028
+			s.frame.Position=UDim2.fromScale(nx,math.clamp(ny,0,1))
+			s.frame.BackgroundTransparency=0.15+math.abs(math.sin(t*s.speed*6+s.phase))*0.7
+		end
+		local pulse=math.abs(math.sin(t*1.8))
+		mainStroke.Color=Color3.fromRGB(255,math.floor(200+pulse*55),math.floor(pulse*30))
+		mainStroke.Thickness=2.5+pulse*2
+	end)
+	local header=Instance.new("Frame",main)
+	header.Size=UDim2.new(1,0,0,32) header.BackgroundColor3=Color3.fromRGB(12,12,18)
+	header.BackgroundTransparency=0.2 header.ZIndex=2
+	Instance.new("UICorner",header).CornerRadius=UDim.new(0,14)
+	local titleL=Instance.new("TextLabel",header)
+	titleL.Size=UDim2.new(1,-38,1,0) titleL.Position=UDim2.new(0,10,0,0)
+	titleL.BackgroundTransparency=1 titleL.Text="⭐ Rod Hub"
+	titleL.Font=Enum.Font.GothamMedium titleL.TextSize=14
+	titleL.TextColor3=T.Accent titleL.TextXAlignment=Enum.TextXAlignment.Left titleL.ZIndex=3
+	Instance.new("UIStroke",titleL).Thickness=1.5
+	local closeBtn=Instance.new("TextButton",header)
+	closeBtn.Size=UDim2.fromOffset(28,28) closeBtn.Position=UDim2.new(1,-32,0.5,-14)
+	closeBtn.BackgroundTransparency=1 closeBtn.Text="✕"
+	closeBtn.Font=Enum.Font.GothamMedium closeBtn.TextSize=14
+	closeBtn.TextColor3=T.Accent closeBtn.ZIndex=3
+	closeBtn.MouseButton1Click:Connect(function() main.Visible=false end)
+	local dragging,dragStart,startPos
+	header.InputBegan:Connect(function(i)
+		if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then
+			dragging=true dragStart=i.Position startPos=main.Position end
+	end)
+	UIS.InputChanged:Connect(function(i)
+		if dragging and (i.UserInputType==Enum.UserInputType.MouseMovement or i.UserInputType==Enum.UserInputType.Touch) then
+			local d=i.Position-dragStart
+			main.Position=UDim2.new(startPos.X.Scale,startPos.X.Offset+d.X,startPos.Y.Scale,startPos.Y.Offset+d.Y) end
+	end)
+	UIS.InputEnded:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then dragging=false end end)
+	local sidebar=Instance.new("Frame",main)
+	sidebar.Size=UDim2.new(0,72,1,-32) sidebar.Position=UDim2.new(0,0,0,32)
+	sidebar.BackgroundColor3=Color3.fromRGB(10,10,16) sidebar.BackgroundTransparency=0.1 sidebar.ZIndex=2
+	local sbl=Instance.new("UIListLayout",sidebar) sbl.Padding=UDim.new(0,5)
+	sbl.HorizontalAlignment=Enum.HorizontalAlignment.Center
+	Instance.new("UIPadding",sidebar).PaddingTop=UDim.new(0,8)
+	local content=Instance.new("Frame",main)
+	content.Size=UDim2.new(1,-76,1,-36) content.Position=UDim2.new(0,74,0,34)
+	content.BackgroundTransparency=1 content.ZIndex=2
+	local scrollers={}
+	local function createTab(name)
+		local btn=Instance.new("TextButton",sidebar)
+		btn.Size=UDim2.new(0.9,0,0,30) btn.BackgroundColor3=Color3.fromRGB(20,20,30)
+		btn.BackgroundTransparency=0.1 btn.Text=name
+		btn.Font=Enum.Font.GothamMedium btn.TextSize=9 btn.TextColor3=T.Accent btn.ZIndex=3
+		Instance.new("UICorner",btn).CornerRadius=UDim.new(0,10)
+		Instance.new("UIStroke",btn).Thickness=1.5
+		local sf=Instance.new("ScrollingFrame",content)
+		sf.Size=UDim2.fromScale(1,1) sf.BackgroundTransparency=1 sf.Visible=false sf.ZIndex=2
+		sf.ScrollBarThickness=3 sf.CanvasSize=UDim2.new(0,0,0,0) sf.AutomaticCanvasSize=Enum.AutomaticSize.Y
+		local lay=Instance.new("UIListLayout",sf) lay.Padding=UDim.new(0,5)
+		lay.HorizontalAlignment=Enum.HorizontalAlignment.Center
+		Instance.new("UIPadding",sf).PaddingTop=UDim.new(0,5)
+		btn.MouseButton1Click:Connect(function()
+			for _,s in pairs(scrollers) do s.Visible=false end sf.Visible=true
+		end)
+		scrollers[name]=sf return sf
+	end
+	local sfMov=createTab("MOV") local sfCom=createTab("COM")
+	local sfAuto=createTab("AUTO") local sfSet=createTab("SET")
+	scrollers["MOV"].Visible=true
+	local function applyGrad(label)
+		local grad=Instance.new("UIGradient",label)
+		grad.Color=ColorSequence.new({ColorSequenceKeypoint.new(0,T.Gradient[1]),ColorSequenceKeypoint.new(0.5,T.Text),ColorSequenceKeypoint.new(1,T.Gradient[2])})
+		task.spawn(function() local tm=0
+			while label.Parent do tm=tm+0.015
+				grad.Rotation=math.sin(tm)*40 grad.Offset=Vector2.new(math.sin(tm*0.5)*0.4,0) task.wait() end
+		end)
+	end
+	local function makeCard(parent,h)
+		local c=Instance.new("Frame",parent)
+		c.Size=UDim2.new(0.97,0,0,h) c.BackgroundColor3=T.CardBg
+		c.BackgroundTransparency=T.CardTrans c.ZIndex=3
+		Instance.new("UICorner",c).CornerRadius=UDim.new(0,12)
+		local s=Instance.new("UIStroke",c) s.Color=T.Accent s.Transparency=0.5 s.Thickness=1.5
+		return c
+	end
+	local function makeNumInput(parent,yPos,labelText,current,minv,maxv,callback)
+		local lbl=Instance.new("TextLabel",parent)
+		lbl.Size=UDim2.new(0.56,0,0,18) lbl.Position=UDim2.new(0,6,0,yPos)
+		lbl.BackgroundTransparency=1 lbl.Text=labelText lbl.Font=Enum.Font.Gotham
+		lbl.TextSize=9 lbl.TextXAlignment=Enum.TextXAlignment.Left lbl.TextColor3=T.CardText lbl.ZIndex=4
+		CollectionService:AddTag(lbl,"CardText") applyGrad(lbl)
+		Instance.new("UIStroke",lbl).Color=Color3.fromRGB(0,0,0)
+		local box=Instance.new("TextBox",parent)
+		box.Size=UDim2.new(0.40,0,0,18) box.Position=UDim2.new(0.57,0,0,yPos)
+		box.BackgroundColor3=Color3.fromRGB(5,5,8) box.BackgroundTransparency=0.1
+		box.Text=tostring(current) box.Font=Enum.Font.Code box.TextSize=10
+		box.TextColor3=Color3.fromRGB(255,255,255) box.ClearTextOnFocus=false box.BorderSizePixel=0 box.ZIndex=4
+		Instance.new("UICorner",box).CornerRadius=UDim.new(0,6)
+		Instance.new("UIStroke",box).Thickness=1.5
+		box.FocusLost:Connect(function()
+			local v=tonumber(box.Text)
+			if v then v=math.clamp(v,minv,maxv) box.Text=tostring(v) callback(v)
+			else box.Text=tostring(current) end
+		end)
+		return box
+	end
+	local function makeToggle(parent,text,default,callback,featureId)
+		local card=makeCard(parent,32)
+		local label=Instance.new("TextLabel",card)
+		label.Size=UDim2.new(1,-62,1,0) label.Position=UDim2.new(0,7,0,0)
+		label.BackgroundTransparency=1 label.Text=text label.Font=Enum.Font.Gotham
+		label.TextSize=9 label.TextXAlignment=Enum.TextXAlignment.Left label.TextColor3=T.CardText label.ZIndex=4
+		CollectionService:AddTag(label,"CardText") applyGrad(label)
+		Instance.new("UIStroke",label).Thickness=1
+		local keyBtn=Instance.new("TextButton",card)
+		keyBtn.Size=UDim2.fromOffset(26,14) keyBtn.Position=UDim2.new(1,-58,0.5,-7)
+		keyBtn.BackgroundColor3=Color3.fromRGB(12,12,18)
+		keyBtn.Text=featureId and (Config.Keybinds[featureId] or "..") or ".."
+		keyBtn.Font=Enum.Font.Gotham keyBtn.TextSize=7 keyBtn.TextColor3=T.Accent keyBtn.ZIndex=4
+		Instance.new("UICorner",keyBtn).CornerRadius=UDim.new(0,5)
+		Instance.new("UIStroke",keyBtn).Thickness=1.5
+		keyBtn.MouseButton1Click:Connect(function() waitingForRebind=featureId keyBtn.Text="?" end)
+		if featureId then keyBtnReferences[featureId]=keyBtn end
+		local btn=Instance.new("TextButton",card)
+		btn.Size=UDim2.fromOffset(28,15) btn.Position=UDim2.new(1,-30,0.5,-7)
+		btn.BackgroundColor3=default and T.Accent or Color3.fromRGB(55,55,65) btn.ZIndex=4
+		Instance.new("UICorner",btn).CornerRadius=UDim.new(1,0)
+		Instance.new("UIStroke",btn).Thickness=1.5
+		local dot=Instance.new("Frame",btn)
+		dot.Size=UDim2.fromOffset(11,11) dot.ZIndex=5
+		dot.Position=default and UDim2.new(1,-13,0.5,-5) or UDim2.new(0,2,0.5,-5)
+		dot.BackgroundColor3=Color3.new(1,1,1)
+		Instance.new("UICorner",dot).CornerRadius=UDim.new(1,0)
+		Instance.new("UIStroke",dot).Thickness=1
+		local on=default
+		btn.MouseButton1Click:Connect(function()
+			on=not on
+			TweenService:Create(btn,TweenInfo.new(0.18),{BackgroundColor3=on and T.Accent or Color3.fromRGB(55,55,65)}):Play()
+			TweenService:Create(dot,TweenInfo.new(0.18),{Position=on and UDim2.new(1,-13,0.5,-5) or UDim2.new(0,2,0.5,-5)}):Play()
+			callback(on)
+		end)
+		toggleUpdaters[featureId]=function(s)
+			on=s btn.BackgroundColor3=on and T.Accent or Color3.fromRGB(55,55,65)
+			dot.Position=on and UDim2.new(1,-13,0.5,-5) or UDim2.new(0,2,0.5,-5)
+		end
+	end
+	local function makeRadioCard(parent,text,getValue,choices,onChoose)
+		local card=makeCard(parent,32)
+		local lbl=Instance.new("TextLabel",card)
+		lbl.Size=UDim2.new(0.55,0,1,0) lbl.Position=UDim2.new(0,7,0,0)
+		lbl.BackgroundTransparency=1 lbl.Text=text lbl.Font=Enum.Font.Gotham
+		lbl.TextSize=9 lbl.TextXAlignment=Enum.TextXAlignment.Left lbl.TextColor3=T.CardText lbl.ZIndex=4
+		CollectionService:AddTag(lbl,"CardText") applyGrad(lbl)
+		Instance.new("UIStroke",lbl).Color=Color3.fromRGB(0,0,0)
+		local valLbl=Instance.new("TextLabel",card)
+		valLbl.Size=UDim2.new(0.42,0,1,0) valLbl.Position=UDim2.new(0.56,0,0,0)
+		valLbl.BackgroundTransparency=1 valLbl.Font=Enum.Font.GothamBold valLbl.TextSize=9
+		valLbl.TextColor3=T.Accent valLbl.TextXAlignment=Enum.TextXAlignment.Right valLbl.ZIndex=5
+		valLbl.Text=getValue()
+		local btn=Instance.new("TextButton",card)
+		btn.Size=UDim2.fromScale(1,1) btn.BackgroundTransparency=1 btn.Text="" btn.ZIndex=6
+		btn.MouseButton1Click:Connect(function()
+			local cur=getValue() local idx=1
+			for i,c in ipairs(choices) do if c==cur then idx=i break end end
+			local next=choices[(idx%#choices)+1]
+			onChoose(next) valLbl.Text=next
+		end)
+		return card,valLbl
+	end
+	makeToggle(sfMov,"Speed Boost",speedEnabled,setSpeed,"SpeedBoost")
+	do local c=makeCard(sfMov,42) makeNumInput(c,5,"Boost Spd",currentSpeed,16,300,function(v) currentSpeed=v Config.BoostSpeed=v end) end
+	makeToggle(sfMov,"Jump Boost",jumpBoostEnabled,setJumpBoost,"JumpBoost")
+	do local c=makeCard(sfMov,42) makeNumInput(c,5,"Jump Pwr",hopPowerValue,1,500,function(v)
+		hopPowerValue=v Config.HopPower=v
+		if jumpBoostEnabled then local _,_,hum=getCharacter() if hum then hum.JumpPower=hopPowerValue end end
+	end) end
+	makeToggle(sfMov,"Inf Jump",infJumpEnabled,setInfJump,"InfiniteJump")
+	makeToggle(sfMov,"Float",floatEnabled,setFloat,"FloatEnabled")
+	do local c=makeCard(sfMov,42) makeNumInput(c,5,"Float Ht",Config.FloatHeight,1,100,function(v) Config.FloatHeight=v end) end
+	makeToggle(sfMov,"Slow Fall",slowFallingEnabled,setSlowFalling,"SlowFalling")
+	do local c=makeCard(sfMov,42) makeNumInput(c,5,"Fall Rate",slowFallFactor,1,100,function(v) slowFallFactor=v Config.SlowFallingFactor=v end) end
+	makeToggle(sfMov,"No Anim",noAnimEnabled,setNoAnimation,"NoAnimation")
+	makeToggle(sfMov,"Medusa Mode",medusaMode,function(s) medusaMode=s end,"MedusaMode")
+	do
+		local headerCard=makeCard(sfMov,20)
+		local hl=Instance.new("TextLabel",headerCard)
+		hl.Size=UDim2.fromScale(1,1) hl.BackgroundTransparency=1
+		hl.Text="— Ragdoll TP —" hl.Font=Enum.Font.GothamBold hl.TextSize=9
+		hl.TextColor3=T.Accent hl.ZIndex=4
+		Instance.new("UIStroke",hl).Color=Color3.fromRGB(0,0,0)
+	end
+	local tpValLbl
+	local _,tpVL=makeRadioCard(sfMov,"TP Side",function() return ragdollTPSide end,
+		{"none","left","right"},function(choice) ragdollTPSide=choice setRagdollTPSide(choice) end)
+	tpValLbl=tpVL tpValLbl.Text=ragdollTPSide
+	makeToggle(sfCom,"Auto Steal",autoGrabEnabled,setAutoGrab,"AutoGrab")
+	do local c=makeCard(sfCom,42) makeNumInput(c,5,"Steal Rad",grabRadiusValue,5,200,function(v) grabRadiusValue=v Config.GrabRadius=v end) end
+	do local c=makeCard(sfCom,42) makeNumInput(c,5,"Hold Dur",grabDuration,0.1,5,function(v) grabDuration=v Config.GrabDuration=v end) end
+	makeToggle(sfCom,"Steal Spd",speedWhileStealEnabled,setSpeedWhileSteal,"SpeedWhileSteal")
+	do local c=makeCard(sfCom,42) makeNumInput(c,5,"Steal Val",speedWhileStealValue,1,200,function(v) speedWhileStealValue=v Config.SpeedWhileStealValue=v end) end
+	makeToggle(sfCom,"Anti Ragdoll",antiRagdollEnabled,setAntiRagdoll,"AntiRagdoll")
+	makeToggle(sfCom,"Spin Bot",spinEnabled,setSpin,"SpinBot")
+	do local c=makeCard(sfCom,42) makeNumInput(c,5,"Spin Spd",spinSpeed,0,500,function(v) spinSpeed=v Config.SpinSpeed=v end) end
+	makeToggle(sfCom,"FOV",fovEnabled,setFOV,"FOVEnabled")
+	do local c=makeCard(sfCom,42) makeNumInput(c,5,"FOV Val",currentFOV,40,120,function(v) currentFOV=v Config.FOVValue=v if fovEnabled then camera.FieldOfView=v end end) end
+	makeToggle(sfCom,"Highlight",highlightEnabled,setHighlight,"Highlight")
+	makeToggle(sfAuto,"Auto Right",isAutoRightActive,function(s) toggleAutoPlay("right",s) end,"AutoRight")
+	makeToggle(sfAuto,"Auto Left",isAutoLeftActive,function(s) toggleAutoPlay("left",s) end,"AutoLeft")
+	makeToggle(sfAuto,"Auto Bat",autoBatEnabled,setAutoBat,"AutoBat")
+	makeToggle(sfSet,"FPS Boost",Config.Optimizer,setOptimizer,"Optimizer")
+	makeToggle(sfSet,"Ping Boost",pingOptimizerEnabled,setPingOptimizer,"PingOptimizer")
+	local lockCard=makeCard(sfSet,32)
+	local lockLbl=Instance.new("TextLabel",lockCard)
+	lockLbl.Size=UDim2.new(1,-36,1,0) lockLbl.Position=UDim2.new(0,7,0,0)
+	lockLbl.BackgroundTransparency=1 lockLbl.Text="Lock Btns" lockLbl.Font=Enum.Font.Gotham
+	lockLbl.TextSize=9 lockLbl.TextXAlignment=Enum.TextXAlignment.Left lockLbl.TextColor3=T.CardText lockLbl.ZIndex=4
+	CollectionService:AddTag(lockLbl,"CardText") applyGrad(lockLbl)
+	Instance.new("UIStroke",lockLbl).Color=Color3.fromRGB(0,0,0)
+	local lockBtn=Instance.new("TextButton",lockCard)
+	lockBtn.Size=UDim2.fromOffset(28,15) lockBtn.Position=UDim2.new(1,-30,0.5,-7)
+	lockBtn.BackgroundColor3=Color3.fromRGB(55,55,65) lockBtn.ZIndex=4
+	Instance.new("UICorner",lockBtn).CornerRadius=UDim.new(1,0)
+	Config.ButtonsLocked=false
+	local lockDot=Instance.new("Frame",lockBtn)
+	lockDot.Size=UDim2.fromOffset(11,11) lockDot.ZIndex=5
+	lockDot.Position=UDim2.new(0,2,0.5,-5)
+	lockDot.BackgroundColor3=Color3.new(1,1,1)
+	Instance.new("UICorner",lockDot).CornerRadius=UDim.new(1,0)
+	lockBtn.MouseButton1Click:Connect(function()
+		Config.ButtonsLocked=not Config.ButtonsLocked
+		TweenService:Create(lockBtn,TweenInfo.new(0.18),{BackgroundColor3=Config.ButtonsLocked and T.Accent or Color3.fromRGB(55,55,65)}):Play()
+		TweenService:Create(lockDot,TweenInfo.new(0.18),{Position=Config.ButtonsLocked and UDim2.new(1,-13,0.5,-5) or UDim2.new(0,2,0.5,-5)}):Play()
+		SaveConfig()
+	end)
+	local saveB=Instance.new("TextButton",sfSet)
+	saveB.Size=UDim2.new(0.97,0,0,30) saveB.BackgroundColor3=T.Accent saveB.ZIndex=3
+	saveB.Text="💾  SAVE" saveB.Font=Enum.Font.GothamMedium saveB.TextSize=11
+	saveB.TextColor3=Color3.fromRGB(5,5,8)
+	Instance.new("UICorner",saveB).CornerRadius=UDim.new(0,12)
+	Instance.new("UIStroke",saveB).Thickness=2
+	saveB.MouseButton1Click:Connect(function()
+		SaveConfig() saveB.Text="✓  SAVED!" task.wait(1.2) saveB.Text="💾  SAVE"
+	end)
+	local resetB=Instance.new("TextButton",sfSet)
+	resetB.Size=UDim2.new(0.97,0,0,30) resetB.BackgroundColor3=Color3.fromRGB(200,45,45) resetB.ZIndex=3
+	resetB.Text="🗑  RESET" resetB.Font=Enum.Font.GothamMedium resetB.TextSize=11 resetB.TextColor3=Color3.new(1,1,1)
+	Instance.new("UICorner",resetB).CornerRadius=UDim.new(0,12)
+	Instance.new("UIStroke",resetB).Color=Color3.fromRGB(0,0,0)
+	resetB.MouseButton1Click:Connect(function()
+		if canSave() then if isfile(CONFIG_FILE) then delfile(CONFIG_FILE) end end
+		for _,g in ipairs(player.PlayerGui:GetChildren()) do
+			if g.Name=="RodHubUI" or g.Name=="RodHubAutoButtons" then g:Destroy() end
+		end
+		showGalaxyBanner(buildUI)
+	end)
+	local autoGui=Instance.new("ScreenGui",player.PlayerGui)
+	autoGui.Name="RodHubAutoButtons" autoGui.IgnoreGuiInset=true autoGui.ResetOnSpawn=false
+	local BTN_W=120 local BTN_H=46
+	local function makeDraggable(frame)
+		local dragging,dragStart,startPos,didDrag=false,nil,nil,false
+		frame.InputBegan:Connect(function(i)
+			if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then
+				dragging=true didDrag=false dragStart=i.Position startPos=frame.Position end
+		end)
+		UIS.InputChanged:Connect(function(i)
+			if dragging and (i.UserInputType==Enum.UserInputType.MouseMovement or i.UserInputType==Enum.UserInputType.Touch) then
+				local vp=workspace.CurrentCamera.ViewportSize
+				local d=i.Position-dragStart
+				if d.Magnitude>4 then didDrag=true end
+				local newX=math.clamp((startPos.X.Scale*vp.X+d.X)/vp.X,BTN_W/2/vp.X,1-BTN_W/2/vp.X)
+				local newY=math.clamp((startPos.Y.Scale*vp.Y+d.Y)/vp.Y,BTN_H/2/vp.Y,1-BTN_H/2/vp.Y)
+				frame.Position=UDim2.fromScale(newX,newY)
+			end
+		end)
+		UIS.InputEnded:Connect(function(i)
+			if dragging and (i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch) then dragging=false end
+		end)
+		return function() return didDrag end
+	end
+	local function makeFloatBtn(labelText,posKey,clickCb,featureKey)
+		local frame,clickBtn,lbl,dot=makeGalaxyBtn(autoGui,BTN_W,BTN_H)
+		frame.Position=UDim2.fromScale(BTN_POSITIONS[posKey].x,BTN_POSITIONS[posKey].y)
+		frame.AnchorPoint=Vector2.new(0.5,0.5)
+		lbl.Text=labelText
+		local didDragFn=makeDraggable(frame)
+		local function setVis(on) dot.BackgroundColor3=on and Color3.fromRGB(50,255,100) or Color3.fromRGB(70,70,70) end
+		clickBtn.MouseButton1Click:Connect(function()
+			if didDragFn() then return end clickCb(setVis)
+		end)
+		if featureKey then
+			local prev=toggleUpdaters[featureKey]
+			toggleUpdaters[featureKey]=function(s) setVis(s) if prev then prev(s) end end
+		end
+		return frame,setVis
+	end
+	makeFloatBtn("◀ Auto Left","LeftBtn",function(sv)
+		local n=not isAutoLeftActive toggleAutoPlay("left",n) sv(n)
+	end,"AutoLeft")
+	makeFloatBtn("Auto Right ▶","RightBtn",function(sv)
+		local n=not isAutoRightActive toggleAutoPlay("right",n) sv(n)
+	end,"AutoRight")
+	do
+		local frame,clickBtn,lbl,dot=makeGalaxyBtn(autoGui,BTN_W,BTN_H)
+		frame.Position=UDim2.fromScale(BTN_POSITIONS["RagTPBtn"].x,BTN_POSITIONS["RagTPBtn"].y)
+		frame.AnchorPoint=Vector2.new(0.5,0.5)
+		local sideLabels={none="🚫 TP Off",left="◀ TP Left",right="▶ TP Right"}
+		lbl.Text=sideLabels[ragdollTPSide] or "🚫 TP Off"
+		local didDragFn=makeDraggable(frame)
+		local function setVis(on) dot.BackgroundColor3=on and Color3.fromRGB(50,255,100) or Color3.fromRGB(70,70,70) end
+		local cycleOrder={"none","left","right"}
+		clickBtn.MouseButton1Click:Connect(function()
+			if didDragFn() then return end
+			local idx=1
+			for i,v in ipairs(cycleOrder) do if v==ragdollTPSide then idx=i break end end
+			local nxt=cycleOrder[(idx%#cycleOrder)+1]
+			ragdollTPSide=nxt setRagdollTPSide(nxt)
+			lbl.Text=sideLabels[nxt] setVis(nxt~="none")
+			if tpValLbl then tpValLbl.Text=nxt end
+		end)
+		setVis(ragdollTPSide~="none")
+	end
+	do
+		local frame,clickBtn,lbl,dot=makeGalaxyBtn(autoGui,BTN_W,BTN_H)
+		frame.Position=UDim2.fromScale(BTN_POSITIONS["BatBtn"].x,BTN_POSITIONS["BatBtn"].y)
+		frame.AnchorPoint=Vector2.new(0.5,0.5)
+		lbl.Text="🏏 Auto Bat"
+		local didDragFn=makeDraggable(frame)
+		local function setVis(on) dot.BackgroundColor3=on and Color3.fromRGB(50,255,100) or Color3.fromRGB(70,70,70) end
+		clickBtn.MouseButton1Click:Connect(function()
+			if didDragFn() then return end
+			local n=not autoBatEnabled setAutoBat(n) setVis(n)
+		end)
+		local prev=toggleUpdaters["AutoBat"]
+		toggleUpdaters["AutoBat"]=function(s) setVis(s) if prev then prev(s) end end
+		setVis(autoBatEnabled)
+	end
+	do
+		local frame,clickBtn,lbl,dot=makeGalaxyBtn(autoGui,BTN_W,BTN_H)
+		frame.Position=UDim2.fromScale(BTN_POSITIONS["MenuBtn"].x,BTN_POSITIONS["MenuBtn"].y)
+		frame.AnchorPoint=Vector2.new(0.5,0.5)
+		lbl.Text="⭐ Menu"
+		local didDragFn=makeDraggable(frame)
+		clickBtn.MouseButton1Click:Connect(function()
+			if didDragFn() then return end
+			main.Visible=not main.Visible
+		end)
+	end
+
+	-- ── Steal Progress Bar ──
+	local barW=180 local barH=22
+	local barGui=Instance.new("ScreenGui",player.PlayerGui)
+	barGui.Name="RodHubStealBar" barGui.IgnoreGuiInset=true barGui.ResetOnSpawn=false
+	local barOuter=Instance.new("Frame",barGui)
+	barOuter.Size=UDim2.fromOffset(barW,barH)
+	barOuter.AnchorPoint=Vector2.new(0.5,1)
+	barOuter.Position=UDim2.new(0.5,0,1,-14)
+	barOuter.BackgroundColor3=Color3.fromRGB(5,5,12)
+	barOuter.BorderSizePixel=0
+	barOuter.ClipsDescendants=true
+	Instance.new("UICorner",barOuter).CornerRadius=UDim.new(0,10)
+	local barStroke=Instance.new("UIStroke",barOuter)
+	barStroke.Color=Color3.fromRGB(255,220,50) barStroke.Thickness=1.5
+	-- star layer on bar
+	local barStarLayer=Instance.new("Frame",barOuter)
+	barStarLayer.Size=UDim2.fromScale(1,1) barStarLayer.BackgroundTransparency=1
+	barStarLayer.ZIndex=1 barStarLayer.ClipsDescendants=true
+	local barStars={}
+	for i=1,12 do
+		local s=Instance.new("Frame",barStarLayer)
+		s.Size=UDim2.fromOffset(math.random(1,2),math.random(1,2))
+		s.BackgroundColor3=Color3.fromRGB(math.random(200,255),math.random(200,255),math.random(180,255))
+		s.BackgroundTransparency=math.random(20,50)/100 s.BorderSizePixel=0
+		s.Position=UDim2.fromScale(math.random(0,100)/100,math.random(0,100)/100)
+		Instance.new("UICorner",s).CornerRadius=UDim.new(1,0)
+		barStars[i]={frame=s,speed=math.random(8,24)/1000,baseY=math.random(0,100)/100,phase=math.random(0,628)/100}
+	end
+	-- fill bar
+	local barFill=Instance.new("Frame",barOuter)
+	barFill.Size=UDim2.new(0,0,1,0)
+	barFill.BackgroundColor3=Color3.fromRGB(255,220,50)
+	barFill.BorderSizePixel=0 barFill.ZIndex=2
+	Instance.new("UICorner",barFill).CornerRadius=UDim.new(0,10)
+	local fillGrad=Instance.new("UIGradient",barFill)
+	fillGrad.Color=ColorSequence.new({
+		ColorSequenceKeypoint.new(0,Color3.fromRGB(255,220,50)),
+		ColorSequenceKeypoint.new(1,Color3.fromRGB(255,140,0))
+	})
+	-- label
+	local barLbl=Instance.new("TextLabel",barOuter)
+	barLbl.Size=UDim2.fromScale(1,1)
+	barLbl.BackgroundTransparency=1
+	barLbl.Text="🐾 Auto Steal"
+	barLbl.Font=Enum.Font.GothamBold barLbl.TextSize=10
+	barLbl.TextColor3=Color3.fromRGB(255,220,50) barLbl.ZIndex=4
+	Instance.new("UIStroke",barLbl).Thickness=1.5
+	-- animate bar stars + stroke pulse
+	RunService.RenderStepped:Connect(function(dt)
+		if not barOuter.Parent then return end
+		local t=tick()
+		for _,s in ipairs(barStars) do
+			local cur=s.frame.Position
+			local nx=cur.X.Scale-s.speed*dt*18
+			if nx<-0.02 then nx=1.02 end
+			local ny=s.baseY+math.sin(t*s.speed*5+s.phase)*0.06
+			s.frame.Position=UDim2.fromScale(nx,math.clamp(ny,0,1))
+			s.frame.BackgroundTransparency=0.2+math.abs(math.sin(t*s.speed*6+s.phase))*0.6
+		end
+		local pulse=math.abs(math.sin(t*1.8))
+		barStroke.Color=Color3.fromRGB(255,math.floor(200+pulse*55),math.floor(pulse*30))
+		barStroke.Thickness=1.5+pulse*0.8
+		-- color fill based on progress
+		if stealProgress>0 then
+			local g=math.floor(220*(1-stealProgress))
+			barFill.BackgroundColor3=Color3.fromRGB(255,g,50)
+		end
+	end)
+	-- wire up the progress bar references
+	stealBarFill=barFill
+	stealBarLabel=barLbl
+
+	UIS.InputBegan:Connect(function(input,gpe)
+		if gpe or isTypingInTextBox() then return end
+		if input.KeyCode==Enum.KeyCode.RightShift then main.Visible=not main.Visible return end
+		local pressed=input.KeyCode.Name
+		if waitingForRebind then
+			Config.Keybinds[waitingForRebind]=pressed
+			if keyBtnReferences[waitingForRebind] then keyBtnReferences[waitingForRebind].Text=pressed end
+			SaveConfig() waitingForRebind=nil return
+		end
+		for id,k in pairs(Config.Keybinds) do
+			if k:upper()==pressed:upper() then
+				toggleFeatureById(id)
+				task.defer(function()
+					if not toggleUpdaters[id] then return end
+					local s=false
+					if id=="SpeedBoost" then s=speedEnabled
+					elseif id=="SpeedWhileSteal" then s=speedWhileStealEnabled
+					elseif id=="SpinBot" then s=spinEnabled
+					elseif id=="JumpBoost" then s=jumpBoostEnabled
+					elseif id=="AutoGrab" then s=autoGrabEnabled
+					elseif id=="InfiniteJump" then s=infJumpEnabled
+					elseif id=="AntiRagdoll" then s=antiRagdollEnabled
+					elseif id=="AutoRight" then s=isAutoRightActive
+					elseif id=="AutoLeft" then s=isAutoLeftActive
+					elseif id=="AutoBat" then s=autoBatEnabled
+					elseif id=="FloatEnabled" then s=floatEnabled
+					elseif id=="SlowFalling" then s=slowFallingEnabled
+					elseif id=="NoAnimation" then s=noAnimEnabled
+					elseif id=="Highlight" then s=highlightEnabled
+					elseif id=="PingOptimizer" then s=pingOptimizerEnabled
+					end
+					toggleUpdaters[id](s)
+				end)
+			end
+		end
+	end)
+	task.spawn(function()
+		task.wait(2)
+		if speedEnabled then setSpeed(true) end
+		if spinEnabled then setSpin(true) end
+		if jumpBoostEnabled then setJumpBoost(true) end
+		if autoGrabEnabled then setAutoGrab(true) end
+		if infJumpEnabled then setInfJump(true) end
+		if autoBatEnabled then setAutoBat(true) end
+		if noAnimEnabled then setNoAnimation(true) end
+		if antiRagdollEnabled then setAntiRagdoll(true) end
+		if Config.Optimizer then setOptimizer(true) end
+		if highlightEnabled then setHighlight(true) end
+		if pingOptimizerEnabled then setPingOptimizer(true) end
+	end)
+end
+local function createUI()
+	for _,g in ipairs(player.PlayerGui:GetChildren()) do
+		if g.Name=="RodHubUI" or g.Name=="RodHubLoader" or g.Name=="RodHubAutoButtons" or g.Name=="RodHubStealBar" then g:Destroy() end
+	end
+	showGalaxyBanner(buildUI)
+end
+initSpeedBillboards()
+createUI()
+print("Rod Hub Loaded — Cartoony Star Edition | Player: "..player.Name.." | ID: "..tostring(player.UserId))
